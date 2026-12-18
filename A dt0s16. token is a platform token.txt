@@ -1,0 +1,37 @@
+A dt0s16. token is a platform token, so the app is doing the right thing: it sends it as Bearer to vwh15794.apps.dynatrace.com. The problem is the token's permissions inside the environment, not its scopes.
+
+The Dynatrace SDK documentation lists two separate requirements for the calls the site makes:
+
+Call	Token scope	Permission the token's owner needs
+Entity types and entities: the dropdown, name lookup, find-host	environment-api:entities:read	environment:roles:viewer
+List maintenance windows	settings:objects:read	settings read permission
+Create or delete maintenance windows	settings:objects:write	settings write permission
+
+A platform token can only do what both its scopes and its owner's permissions allow. So a token with the right scopes, owned by a user or service user without environment:roles:viewer on vwh15794, gets a 403 like the one you saw. The "Failed to load" on the Create page is the entity-type list, which is one of the first calls the site makes.
+
+Step 1: confirm it outside the app. In PowerShell:
+
+powershell
+$t = "dt0s16.<rest of your token>"
+$h = @{Authorization = "Bearer $t"}
+$api = "https://vwh15794.apps.dynatrace.com/platform/classic/environment-api/v2"
+
+# 1. entities (needs environment:roles:viewer)
+Invoke-RestMethod "$api/entityTypes?pageSize=1" -Headers $h
+
+# 2. maintenance windows (settings)
+Invoke-RestMethod "$api/settings/objects?schemaIds=builtin:alerting.maintenance-window&pageSize=1" -Headers $h
+If 1 fails and 2 works, the owner is missing environment:roles:viewer.
+If both fail, the owner has no access to vwh15794 at all, or the token was created under a different account.
+
+Step 2: ask the Dynatrace admin to fix the permissions. Account Management → Identity & access management. Here is a policy they can adapt, bound to the group of the user or service user that owns the token, for environment vwh15794:
+
+ALLOW environment:roles:viewer;
+ALLOW settings:objects:read, settings:schemas:read WHERE settings:schemaId = "builtin:alerting.maintenance-window";
+ALLOW settings:objects:write WHERE settings:schemaId = "builtin:alerting.maintenance-window";
+
+This allows only reading the environment and managing maintenance windows. For the EKS deployment, the token should belong to a service user, so it doesn't stop working if your own account changes.
+
+Step 3: no app or .env change needed. Once the permissions are in place, the same token works. Restart the container; the Create page should then load the entity types.
+
+If you send me the result of the two Step 1 tests (just the error text, never the token), I can tell you which of the two cases you're in.
