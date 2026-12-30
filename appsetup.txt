@@ -1,0 +1,22 @@
+Update your setup:
+
+Copy the changed files from dynatrace-maintenance-site.zip into your repo:
+dt_auth.py, app.py
+.env.example, README.md
+deploy\k8s\configmap.yaml, deploy\k8s\secret.example.yaml, deploy\DEPLOY-EKS.md
+In your .env:
+DYNATRACE_BASE_URL=https://vwh15794.live.dynatrace.com
+DYNATRACE_API_TOKEN=dt0c01.<your new token>
+DYNATRACE_AUTH_SCHEME=api-token
+Rebuild and run:
+powershell
+docker build -t dynatrace-mw:1.0.2 .
+docker run --rm -p 8080:8080 --env-file .env dynatrace-mw:1.0.2
+
+The log should show:
+
+Dynatrace API: https://vwh15794.live.dynatrace.com/api/v2 (auth: Api-Token)
+
+with no warning about the token.
+
+For EKS, put the new dt0c01. token in the dynatrace-mw-secrets Secret. The updated configmap.yaml already sets DYNATRACE_AUTH_SCHEME: "api-token".
