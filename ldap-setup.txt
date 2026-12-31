@@ -1,0 +1,87 @@
+Step 1. Find your AD details (2 minutes, on your CHS laptop)
+
+Open PowerShell and run:
+
+powershell
+$env:USERDNSDOMAIN                                                     # domain, e.g. CHS.LOCAL
+whoami /upn                                                            # your login, e.g. jdoe@chs.local
+([ADSI]"LDAP://RootDSE").defaultNamingContext                          # base DN, e.g. DC=chs,DC=local
+[System.DirectoryServices.ActiveDirectory.Domain]::GetCurrentDomain().DomainControllers | Select-Object -First 3 Name
+([adsisearcher]"(&(objectClass=group)(cn=Dynatrace_Users))").FindOne().Path   # proves the group exists
+whoami /groups | Select-String Dynatrace                               # are you in it?
+
+Then check that a domain controller accepts secure LDAP (LDAPS) on port 636:
+
+powershell
+Test-NetConnection <one DC name from above> -Port 636
+
+You need TcpTestSucceeded : True. If it's False, ask the AD or network team to allow LDAPS (port 636) to the DCs from where the site runs.
+
+Step 2. Get the AD root certificate
+
+The site checks the domain controller's certificate, so it needs the CHS root CA that issued it. This is usually a different certificate from the Zscaler one.
+
+Ask the AD team for "the root CA certificate that signs the domain controllers' LDAPS certificates", in Base-64 (PEM) format.
+Or export it yourself:
+Open certmgr.msc and go to Trusted Root Certification Authorities.
+Find the CHS internal root CA, for example "CHS Root CA".
+Export it as Base-64 encoded X.509.
+
+Save it in the repo folder as certs\chs-root-ca.pem.
+
+Step 3. Fill in .env
+
+Use the values from Step 1:
+
+AUTH_MODE=ldap
+LDAP_SERVER=ldaps://<DC name from step 1>
+LDAP_BASE_DN=<base DN from step 1>
+LDAP_UPN_SUFFIX=<the part after @ in whoami /upn>
+AD_REQUIRED_GROUP=Dynatrace_Users
+LDAP_CA_CERT_FILE=certs/chs-root-ca.pem
+SESSION_COOKIE_SECURE=0
+LDAP_SERVER can also be the domain itself, for example ldaps://chs.local. It then uses any available DC, as long as the DCs' certificates include that name.
+If two groups are both called Dynatrace_Users, set AD_GROUP_DN= to the full path Step 1 printed, without the LDAP:// part.
+Step 4. Test before switching on
+
+This only reads from AD and changes nothing. It asks for your username and password, then reports which step fails, if any: settings, reaching the DC, the password, finding the group, or your membership.
+
+Without Docker:
+
+powershell
+venv\Scripts\python tools\test_ldap.py
+
+With Docker (the certificate is mounted into the container):
+
+powershell
+docker run --rm -it --env-file .env -e LDAP_CA_CERT_FILE=/etc/chs-ca/chs-root-ca.pem `
+  -v "${PWD}\certs\chs-root-ca.pem:/etc/chs-ca/chs-root-ca.pem:ro" `
+  dynatrace-mw:1.0.2 python3 tools/test_ldap.py
+
+Carry on when all five steps show OK.
+
+Step 5. Run the site with AD sign-in on
+powershell
+docker run --rm -p 8080:8080 --env-file .env -e LDAP_CA_CERT_FILE=/etc/chs-ca/chs-root-ca.pem `
+  -v "${PWD}\certs\chs-root-ca.pem:/etc/chs-ca/chs-root-ca.pem:ro" `
+  dynatrace-mw:1.0.2
+
+Or without Docker, run run-local.bat.
+
+Open http://localhost:8080. You should get a sign-in page instead of the red "AD group check is DISABLED" bar. Sign in as jdoe, CHS\jdoe or jdoe@chs.local. Someone who isn't in Dynatrace_Users is refused, and every sign-in is written to the audit log.
+
+Step 6. In EKS
+Put the same LDAP_* values in deploy\k8s\configmap.yaml. It already has AUTH_MODE: "ldap", SESSION_COOKIE_SECURE: "1" and the certificate path.
+Load the certificate into the cluster:
+powershell
+kubectl -n dynatrace-mw create configmap chs-root-ca --from-file=chs-root-ca.pem=certs\chs-root-ca.pem
+Ask the network team to let the EKS pods reach the domain controllers on port 636.
+If something fails
+test_ldap.py says	Fix
+Can't reach the server	Wrong DC name, or port 636 is blocked (re-run Step 1's Test-NetConnection)
+Certificate verify failed	Wrong or missing root CA in certs\chs-root-ca.pem, or the DC name in LDAP_SERVER doesn't match its certificate
+Invalid credentials	Wrong password, or LDAP_UPN_SUFFIX doesn't match the part after @ in whoami /upn
+Group not found	Check the spelling of AD_REQUIRED_GROUP, or set AD_GROUP_DN
+Not a member	Ask the AD team to add the user to Dynatrace_Users
+
+If a step fails, send me a screenshot of the test output; your password never appears in it.
